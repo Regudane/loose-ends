@@ -750,12 +750,20 @@ Rules
         if (!data) continue;
         let d; try { d = JSON.parse(data); } catch (e) { continue; }
         if (d.type === "message_start") Object.assign(usage, (d.message && d.message.usage) || {});
-        else if (d.type === "content_block_start") { const cb = Object.assign({}, d.content_block); if (cb.type === "text") cb.text = cb.text || ""; if (cb.type === "tool_use") json[d.index] = ""; blocks[d.index] = cb; }
+        else if (d.type === "content_block_start") {
+          const cb = Object.assign({}, d.content_block);
+          if (cb.type === "text") cb.text = cb.text || "";
+          if (cb.type === "tool_use") json[d.index] = "";
+          if (cb.type === "thinking") { cb.thinking = cb.thinking || ""; cb.signature = cb.signature || ""; } // filled in by the deltas below
+          blocks[d.index] = cb;
+        }
         else if (d.type === "content_block_delta") {
           const cb = blocks[d.index];
           if (!cb) continue;
           if (d.delta.type === "text_delta") { cb.text += d.delta.text; onText(d.delta.text); }
           else if (d.delta.type === "input_json_delta") json[d.index] += d.delta.partial_json || "";
+          else if (d.delta.type === "thinking_delta") cb.thinking += d.delta.thinking || "";
+          else if (d.delta.type === "signature_delta") cb.signature += d.delta.signature || "";
         } else if (d.type === "content_block_stop") {
           const cb = blocks[d.index];
           if (cb && cb.type === "tool_use") { try { cb.input = json[d.index] ? JSON.parse(json[d.index]) : (cb.input || {}); } catch (e) { cb.input = {}; } }
@@ -829,8 +837,18 @@ Rules
           status("");
         };
         const body = { model: set.model, max_tokens: 1500, system: [{ type: "text", text: INSTRUCTIONS, cache_control: { type: "ephemeral" } }, { type: "text", text: C.world, cache_control: { type: "ephemeral" } }],
-          tools: DEFS, messages: withCache(C.messages) };
-        const res = await call(body, onText, ctl.signal);
+          tools: DEFS, messages: withCache(C.messages), output_config: { effort: set.model === "claude-opus-5-5" ? "medium" : "low" } };
+        let res;
+        try { res = await call(body, onText, ctl.signal); }
+        catch (e) {
+          // a thinking block Anthropic won't take back (30 Nov: "each thinking block must contain thinking"): drop the
+          // thinking from earlier turns, which Claude doesn't need again, and try this step once more
+          if (!(e && e.status === 400 && /thinking/i.test(e.message || "") && !T.unthought)) throw e;
+          T.unthought = true;
+          C.messages = C.messages.map((m, i) => (i < start && m.role === "assistant" && Array.isArray(m.content) ? Object.assign({}, m, { content: tidy(m.content.filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking"), "tool_use") }) : m));
+          body.messages = withCache(C.messages);
+          res = await call(body, onText, ctl.signal);
+        }
         T.cost += cost(res.usage || {});
         C.messages.push({ role: "assistant", content: tidy(res.content, res.stop_reason) });
         if (T.spoken || set.speakTyped) T.sentences.flush().forEach(speak);
