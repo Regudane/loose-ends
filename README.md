@@ -12,9 +12,10 @@ Atlas, is a voice assistant for both.
 - **Running a job on the laptop.** The app writes a signed request (ECDSA P-256; the key is made and kept on
   the phone) to OneDrive. A small program on the laptop checks it and starts the job. A request the laptop
   doesn't pick up within 10 minutes never runs.
-- **Atlas.** Talks with Claude using the person's own Claude API key, pasted once and kept only on the phone
-  (IndexedDB). Calls go straight from the phone to Anthropic's API (its browser access header), with no server
-  in between. Listening and speaking use the phone's own dictation and voices (the Web Speech API); nothing is
+- **Atlas.** Talks with Claude using the same Claude API key as the person's laptop: it reads the key, and the
+  workspace a personal key needs, from the scripts' config.json in their own OneDrive each time the app opens,
+  and never stores it. A key pasted into Atlas's settings (kept only on the phone, in IndexedDB) comes first.
+  Calls go straight from the phone to Anthropic's API (its browser access header), with no server in between. Listening and speaking use the phone's own dictation and voices (the Web Speech API); nothing is
   recorded. Anything that sends, posts, ticks or starts a job waits for a yes, tapped or said. Conversations
   can be saved to the person's OneDrive (Apps/Atlas/Conversations) for review, and that can be turned off.
 - **Locked down.** The Content Security Policy only allows this site's own scripts, and network calls only to

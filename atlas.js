@@ -37,17 +37,86 @@
   const mask = (s) => String(s).replace(/sk-ant-[A-Za-z0-9_-]{8,}/g, "sk-ant-[key hidden]");
   const B = () => window.LEBoard.api, H = () => window.LEHub.api;
 
-  /* ---------- the key, on this phone only ---------- */
-  let KEY = null;
-  async function getKey() { if (KEY == null) KEY = (await L.idbGet("atlas-key").catch(() => null)) || ""; return KEY; }
+  /* ---------- the key: the laptop's, from config.json, or one pasted on this phone ----------
+     Like the laptop's Atlas: a key pasted into Atlas's settings comes first, or else the one his marking scripts
+     use (anthropic_api_key in the Python scripts' config.json in OneDrive, read only). Charlie's key is a personal
+     one, so every call also names its workspace, which the scripts saved beside it. Nothing from config.json is
+     saved on the phone: it's read again each time the app opens. */
+  let KEY = null;    // a pasted key ("" when none)
+  let CFG = null;    // { key, workspace, path } read from config.json, or { key: "", why }
+  let cfgRead = null;
+  function configPaths() {
+    const out = [];
+    const s = window.LEHub && H().snap && H().snap();
+    if (s && s.hub) out.push(String(s.hub).replace(/\\/g, "/").replace(/\/+$/, "").replace(/\/[^/]+$/, "") + "/config.json"); // beside Work hub's folder
+    out.push("Laptop backups/Desktop/Coding related/Python scripts/config.json");
+    return out.filter((x, i) => out.indexOf(x) === i);
+  }
+  /* Python writes config.json, and its JSON also allows NaN and Infinity: read it the same way, so one odd setting
+     never hides the key. */
+  function readScriptConfig(t) {
+    t = String(t).replace(/^\uFEFF/, "");
+    try { return JSON.parse(t); } catch (e) {}
+    try { return JSON.parse(t.replace(/:\s*(-?Infinity|NaN)\b/g, ": null")); } catch (e) { return null; }
+  }
+  async function readConfig() {
+    let why = "";
+    for (const p of configPaths()) {
+      let c = null;
+      try { const it = await G.item(p); if (!it) continue; c = readScriptConfig(await G.text(it)); }
+      catch (e) { why = (e && e.code === "offline") ? "No connection to OneDrive." : "OneDrive didn't let Atlas read config.json."; continue; }
+      if (!c) { why = "config.json won't read."; continue; }
+      const key = String(c.anthropic_api_key || c.ANTHROPIC_API_KEY || c.claude_api_key || "").trim();
+      const workspace = String(c.anthropic_workspace_id || c.anthropic_workspace || c.workspace_id || c.claude_workspace_id || "").trim();
+      c = null; // nothing else in config.json is kept
+      if (key.startsWith("sk-ant-")) return { key, workspace: workspace || await laptopWorkspace(), path: p };
+      why = "There's no Claude key in config.json.";
+    }
+    return { key: "", workspace: "", why: why || "config.json isn't in your OneDrive Python scripts folder." };
+  }
+  /* The workspace the laptop's Atlas uses, from its status file (Apps/Atlas/Status/<computer>.json, Atlas 1.2.4 on),
+     for when config.json doesn't name one. A workspace ID is a name, not a secret. */
+  async function laptopWorkspace() {
+    try {
+      const items = (await G.list("Apps/Atlas/Status")).filter((x) => x.file && /\.json$/i.test(x.name));
+      for (const it of items) {
+        let s = null; try { s = JSON.parse(await G.text(it)); } catch (e) { continue; }
+        if (s && /^wrkspc_/.test(String(s.workspace || ""))) return String(s.workspace);
+      }
+    } catch (e) {}
+    return "";
+  }
+  /* fresh: read config.json again (a new key, or one that didn't work). */
+  async function fromConfig(fresh) {
+    if (fresh || !CFG || !CFG.key) { if (!cfgRead) cfgRead = readConfig().finally(() => { cfgRead = null; }); CFG = await cfgRead; }
+    return CFG;
+  }
+  async function pastedKey() { if (KEY == null) KEY = (await L.idbGet("atlas-key").catch(() => null)) || ""; return KEY; }
+  /* { key, workspace, source: "pasted" | "config" }, or { key: "", why }. The workspace is the one config.json
+     names, whichever key is used: it's Charlie's own workspace. */
+  async function getKey(fresh) {
+    const k = await pastedKey();
+    const c = await fromConfig(fresh);
+    if (k) return { key: k, workspace: c.workspace || "", source: "pasted" };
+    return c.key ? { key: c.key, workspace: c.workspace, source: "config" } : { key: "", workspace: "", why: c.why };
+  }
   async function setKey(k) { KEY = k || ""; await L.idbSet("atlas-key", k || null); }
-  const headers = (k) => ({ "x-api-key": k, "anthropic-version": "2023-06-01", "content-type": "application/json", "anthropic-dangerous-direct-browser-access": "true" });
-  async function checkKey(k) {
+  const headers = (k, ws) => {
+    const h = { "x-api-key": k, "anthropic-version": "2023-06-01", "content-type": "application/json", "anthropic-dangerous-direct-browser-access": "true" };
+    if (ws) h["anthropic-workspace-id"] = ws;
+    return h;
+  };
+  /* Anthropic's answer when a personal key doesn't say which workspace to use (the same test as the laptop's). */
+  const needsWorkspace = (status, msg) => status === 400 && /anthropic-workspace-id|scoped to a workspace|identity-linked/i.test(String(msg || ""));
+  const WORKSPACE_FIX = "Your Claude key is a personal key, so it also needs its workspace, and config.json doesn't have it yet. Open Atlas on the laptop once (it shares the workspace it uses), or run a marking script there (run_class), which saves it in config.json.";
+  async function checkKey(k, ws) {
     let r;
-    try { r = await fetch(API_ROOT + "/v1/models?limit=1", { headers: headers(k), cache: "no-store" }); } catch (e) { return { ok: false, why: "No connection to Anthropic. Try again when you have a signal." }; }
+    try { r = await fetch(API_ROOT + "/v1/models?limit=1", { headers: headers(k, ws), cache: "no-store" }); } catch (e) { return { ok: false, why: "No connection to Anthropic. Try again when you have a signal." }; }
     if (r.ok) return { ok: true };
     if (r.status === 401) return { ok: false, why: "Anthropic says that key isn't right. Copy it again, the whole thing." };
     if (r.status === 403) return { ok: false, why: "That key isn't allowed to use the API. Check it in the Claude Console." };
+    let msg = ""; try { msg = ((await r.json()).error || {}).message || ""; } catch (e) {}
+    if (needsWorkspace(r.status, msg)) return { ok: false, why: WORKSPACE_FIX };
     return { ok: false, why: "Anthropic said " + r.status + ". Try again in a minute." };
   }
 
@@ -654,15 +723,17 @@ Rules
   /* ---------- the conversation with Claude ---------- */
   const C = { messages: [], world: "", worldNow: "", worldAt: "", lastAt: 0, busy: false, abort: null };
   function resetConversation() { C.messages = []; C.world = ""; C.worldNow = ""; C.worldAt = ""; }
-  async function stream(body, onText, signal) {
-    const key = await getKey();
+  async function stream(body, onText, signal, fresh) {
+    const k = await getKey(fresh);
+    if (!k.key) throw { kind: "nokey", message: k.why };
     let r;
-    try { r = await fetch(API_ROOT + "/v1/messages", { method: "POST", headers: headers(key), body: JSON.stringify(Object.assign({}, body, { stream: true })), signal, cache: "no-store" }); }
+    try { r = await fetch(API_ROOT + "/v1/messages", { method: "POST", headers: headers(k.key, k.workspace), body: JSON.stringify(Object.assign({}, body, { stream: true })), signal, cache: "no-store" }); }
     catch (e) { if (e && e.name === "AbortError") throw { kind: "aborted" }; throw { kind: "offline", message: "No connection to Claude." }; }
     if (!r.ok) {
       let j = {}; try { j = await r.json(); } catch (e) {}
       const msg = (j.error && j.error.message) || "Claude said " + r.status + ".";
-      throw { kind: r.status === 401 ? "key" : r.status === 429 || r.status === 529 || r.status >= 500 ? "busy" : /credit|billing|balance/i.test(msg) ? "credit" : "api", status: r.status, message: msg };
+      const kind = r.status === 401 ? "key" : needsWorkspace(r.status, msg) ? "workspace" : r.status === 429 || r.status === 529 || r.status >= 500 ? "busy" : /credit|billing|balance/i.test(msg) ? "credit" : "api";
+      throw { kind, source: k.source, status: r.status, message: msg };
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "", stop = null;
@@ -694,10 +765,14 @@ Rules
     return { content: blocks.filter(Boolean), stop_reason: stop, usage };
   }
   async function call(body, onText, signal) {
+    let reread = false, fresh = false;
     for (let attempt = 0; ; attempt++) {
       let said = false;
-      try { return await stream(body, (t) => { if (t) said = true; onText(t); }, signal); }
+      try { return await stream(body, (t) => { if (t) said = true; onText(t); }, signal, fresh); }
       catch (e) {
+        fresh = false;
+        // the laptop's key or workspace may have changed in config.json since the app opened: read it again, once
+        if (e && (e.kind === "key" || e.kind === "workspace") && e.source === "config" && !reread) { reread = fresh = true; continue; }
         if (e && e.kind === "busy" && !said && attempt < 2) { status("Claude is busy, trying again"); await new Promise((r) => setTimeout(r, 2500 * (attempt + 1))); continue; }
         throw e;
       }
@@ -779,7 +854,9 @@ Rules
       logReply(T.words, T.cost);
     } catch (e) {
       C.messages = C.messages.slice(0, start); // take the turn back, so the next one starts clean
-      const why = e && e.kind === "aborted" ? "Stopped." : e && e.kind === "key" ? "Anthropic didn't take your key. Paste it again in Atlas's settings." : e && e.kind === "credit" ? "Your API credit has run out, so Claude won't answer. Top it up in the Claude Console."
+      const why = e && e.kind === "aborted" ? "Stopped." : e && e.kind === "nokey" ? "Atlas has no Claude key yet. " + (e.message || "") : e && e.kind === "workspace" ? WORKSPACE_FIX
+        : e && e.kind === "key" ? (e.source === "config" ? "Anthropic didn't take the key in your marking scripts' config.json. If you've made a new key, run a marking script on the laptop once so it saves it there." : "Anthropic didn't take your key. Paste it again in Atlas's settings.")
+        : e && e.kind === "credit" ? "Your API credit has run out, so Claude won't answer. Top it up in the Claude Console."
         : e && e.kind === "offline" ? "No connection to Claude just now." : e && e.kind === "busy" ? "Claude is too busy right now. Try again in a minute." : "Something went wrong: " + clip((e && e.message) || String(e), 160);
       T.words = (T.words ? T.words + " " : "") + why;
       addBubble("atlas", why, false).classList.add("a-err");
@@ -823,7 +900,7 @@ Rules
     LOG.name = p.year + "-" + p.month + "-" + p.day + " " + p.hour + p.minute + " PHONE.md";
     const v = pickVoice();
     LOG.lines = ["# Atlas conversation on PHONE, " + p.day + "/" + p.month + "/" + p.year, "",
-      "Atlas on the phone (Loose Ends app " + ((window.LEApp && window.LEApp.version) || "") + "). Model " + set.model + ". Voice " + (v ? v.name + " (" + v.lang + ")" : "the phone's default") + ", rate " + set.rate + ". Sydney time.", ""];
+      "Atlas on the phone (Loose Ends app " + ((window.LEApp && window.LEApp.version) || "") + "). Model " + set.model + ". Voice " + (v ? v.name + " (" + v.lang + ")" : "the phone's default") + ", rate " + set.rate + ". Key " + (KEY ? "pasted on the phone" : CFG && CFG.key ? "from config.json" + (CFG.workspace ? " with its workspace" : ", no workspace") : "not found") + ". Sydney time.", ""];
   }
   function logLine(s) {
     if (!set.save) return;
@@ -973,24 +1050,36 @@ Rules
       '<label class="a-tog"><input type="checkbox" id="a-keep"' + (set.keepListening ? " checked" : "") + '><span>Keep the conversation going<small>After a spoken answer, Atlas listens for your reply.</small></span></label>' +
       '<label class="a-tog"><input type="checkbox" id="a-spk"' + (set.speakTyped ? " checked" : "") + '><span>Speak answers to typing too</span></label>' +
       '<label class="a-tog"><input type="checkbox" id="a-save"' + (set.save ? " checked" : "") + '><span>Save conversations<small>For Claude\'s review every 4 hours, in OneDrive, Apps, Atlas, Conversations.</small></span></label>' +
-      '<div class="a-keyrow"><p><b>Your Claude API key</b><small>Kept only on this phone. It goes only to Anthropic.</small></p><button type="button" class="a-btn" id="a-key-change">Change it</button><button type="button" class="a-btn bad" id="a-key-forget">Forget it</button></div>';
+      '<div class="a-keyrow' + (KEY ? "" : " one") + '"><p><b>Your Claude key</b><small>' + esc(KEY ? "One you pasted, kept only on this phone. Without it, Atlas uses your laptop's key."
+        : CFG && CFG.key ? "The same one as your laptop, from your marking scripts' config.json in OneDrive" + (CFG.workspace ? ", with its workspace" : "") + ". It isn't saved on this phone."
+        : "Not found yet. " + ((CFG && CFG.why) || "")) + '</small></p><button type="button" class="a-btn" id="a-key-change">' + (KEY ? "Change it" : "Use a different key") + "</button>" +
+        (KEY ? '<button type="button" class="a-btn" id="a-key-forget">Use the laptop\'s key</button>' : "") + "</div>" +
+      '<div class="a-keypaste" id="a-keypaste" hidden><label class="sr" for="a-key2">Your Claude API key</label><input id="a-key2" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="sk-ant-...">' +
+        '<button type="button" class="a-btn gold" id="a-key2-save">Save it</button><p class="a-keymsg" id="a-key2-msg" role="status"></p></div>';
   }
-  async function paintKeyGate() {
-    const k = await getKey();
-    $("a-keygate").hidden = !!k;
-    $("a-dock").hidden = !k;
-    $("a-hello").hidden = !k || !!$("a-log").children.length;
+  async function paintKeyGate(fresh) {
+    const first = KEY == null && !CFG;
+    if (first) { $("a-dock").hidden = false; $("a-hello").hidden = !!$("a-log").children.length; status("Getting your Claude key from OneDrive"); } // no flash of the gate while config.json is read
+    const k = await getKey(fresh || (CFG && !CFG.key));
+    if (first || stateText === "Getting your Claude key from OneDrive") status("");
+    const opening = !k.key && $("a-keygate").hidden;
+    $("a-keygate").hidden = !!k.key;
+    $("a-dock").hidden = !k.key;
+    $("a-hello").hidden = !k.key || !!$("a-log").children.length;
+    $("a-key-why").textContent = k.key ? "" : "It couldn't this time. " + (k.why || "");
+    if (opening) requestAnimationFrame(() => $("a-keygate").scrollIntoView({ block: "start" })); // it sits above any conversation
   }
   async function saveKeyFrom(input, msgEl, btn) {
     const k = String(input.value || "").trim().replace(/\s+/g, "");
     if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(k)) { msgEl.textContent = "That doesn't look like a Claude API key. It starts with sk-ant-."; return; }
     btn.disabled = true; msgEl.textContent = "Checking it with Anthropic";
-    const r = await checkKey(k);
+    const r = await checkKey(k, (await fromConfig()).workspace);
     btn.disabled = false;
     if (!r.ok) { msgEl.textContent = r.why; return; }
     await setKey(k);
     input.value = ""; msgEl.textContent = "";
     await paintKeyGate();
+    if (!$("a-set").hidden) paintSettings();
   }
 
   /* ---------- events ---------- */
@@ -1024,13 +1113,15 @@ Rules
     $("a-text").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("a-form").requestSubmit(); } });
     $("a-key-save").addEventListener("click", () => saveKeyFrom($("a-key"), $("a-key-msg"), $("a-key-save")));
     $("a-key").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); $("a-key-save").click(); } });
+    $("a-key-retry").addEventListener("click", async () => { $("a-key-why").textContent = "Looking again"; await paintKeyGate(true); });
     $("a-gear").addEventListener("click", () => { $("a-set").hidden = false; paintSettings(); });
     $("a-set").addEventListener("click", async (ev) => {
       const t = ev.target;
       if (t.closest("[data-aclose]")) { $("a-set").hidden = true; return; }
       if (t.id === "a-try") { unlockVoice(); hush(); speak("Hello Charlie. This is how Atlas sounds on your phone."); return; }
-      if (t.id === "a-key-forget") { if (await L.ask("Forget your API key?", "Atlas on this phone stops working until you paste it again. Your laptop's Atlas isn't affected.", "Forget it")) { await setKey(""); $("a-set").hidden = true; paintKeyGate(); } return; }
-      if (t.id === "a-key-change") { $("a-set").hidden = true; await setKey(""); paintKeyGate(); $("a-key").focus(); }
+      if (t.id === "a-key-forget") { if (await L.ask("Use your laptop's key?", "Atlas forgets the key you pasted and uses the one in your marking scripts' config.json instead.", "Use it")) { await setKey(""); await paintKeyGate(true); paintSettings(); } return; }
+      if (t.id === "a-key-change") { $("a-keypaste").hidden = false; $("a-key2").focus(); return; }
+      if (t.id === "a-key2-save") { saveKeyFrom($("a-key2"), $("a-key2-msg"), $("a-key2-save")); return; }
     });
     $("a-set").addEventListener("change", (ev) => {
       const t = ev.target;
@@ -1043,9 +1134,9 @@ Rules
     $("a-set").addEventListener("input", (ev) => { if (ev.target.id === "a-rate") { set.rate = Number(ev.target.value); $("a-rate-v").textContent = set.rate; saveSet(); } });
     paintKeyGate(); paintState(); paintSend();
   }
-  function shown() { paintKeyGate(); paintState(); freshData(); }
+  function shown() { paintKeyGate(CFG && !CFG.key); paintState(); freshData(); }
   function escape() { if (!$("a-set").hidden) { $("a-set").hidden = true; return true; } return false; }
   function hidden() { stopHearing(true); hush(); }
 
-  window.LEAtlas = { init, shown, escape, hidden, _test: { yesNo, isBye, isStop, toSpeech, Sentences, worldUpdate, presetFor, compact, world, runTool, turn, C, set, LOG, actions: () => actions, setKey, getKey } };
+  window.LEAtlas = { init, shown, escape, hidden, _test: { yesNo, isBye, isStop, toSpeech, Sentences, worldUpdate, presetFor, compact, world, runTool, turn, C, set, LOG, actions: () => actions, setKey, getKey, readConfig, forgetConfig: () => { CFG = null; }, paintKeyGate } };
 })();

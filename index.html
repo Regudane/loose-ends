@@ -135,8 +135,10 @@
   </header>
   <main class="a-main">
     <section class="a-keygate" id="a-keygate" hidden>
-      <h2>One thing first</h2>
-      <p>Atlas thinks with Claude, using your own Claude API key, the same one your laptop uses. Paste it here once. It stays on this phone and goes only to Anthropic.</p>
+      <h2>Atlas needs your Claude key</h2>
+      <p>It uses the same key as your laptop, from your marking scripts' config.json in OneDrive. <span id="a-key-why"></span></p>
+      <button type="button" class="a-btn" id="a-key-retry">Look again</button>
+      <p class="a-or">Or paste a key here. It stays on this phone and goes only to Anthropic.</p>
       <label class="sr" for="a-key">Your Claude API key</label>
       <input id="a-key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="sk-ant-...">
       <button type="button" class="a-btn gold" id="a-key-save">Save it</button>
