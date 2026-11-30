@@ -58,7 +58,13 @@ body.tab-atlas{background:radial-gradient(130% 70% at 30% -8%,#1a2a52 0,rgba(26,
 .a-who{color:var(--a-muted);font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:2px!important}
 .a-me p:last-child{font-size:16px;color:var(--a-ivory)}
 .a-at{align-self:flex-start;max-width:94%;padding:2px 0 2px 14px;border-left:2px solid var(--a-golddim)}
-.a-words{font:400 19px/1.45 var(--a-serif);color:var(--a-ivory);white-space:pre-wrap}
+.a-words{font:400 19px/1.45 var(--a-serif);color:var(--a-ivory)}
+.a-words p{margin:0 0 .45em}
+.a-words>:last-child{margin-bottom:0}
+.a-words ul,.a-words ol{margin:.15em 0 .55em;padding-left:1.15em}
+.a-words li{margin:.25em 0;padding-left:.15em}
+.a-words li::marker{color:var(--a-gold)}
+.a-words strong{font-weight:650;color:#fff6df}
 .a-at.a-err{border-left-color:var(--a-warn)}
 .a-at.a-err .a-words{color:var(--a-warn);font-size:17px}
 .a-cost{margin-top:4px!important;color:var(--a-muted2);font-size:11.5px}

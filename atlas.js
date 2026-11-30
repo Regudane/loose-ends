@@ -868,8 +868,8 @@ Rules
         if (round === MAX_ROUNDS - 1) { const s = "I've stopped there, as that was a lot of steps. Ask me to carry on if you want."; T.words += (T.words ? " " : "") + s; T.bubble = addBubble("atlas", s, false); }
       }
       if (!T.bubble) T.bubble = addBubble("atlas", T.words ? "" : "(no answer)", false);
-      if (T.words && !T.bubble.querySelector(".a-words").textContent) paintBubble(T.bubble, "Done.");
-      paintBubble(T.bubble, T.bubble.querySelector(".a-words").textContent, T.cost);
+      if (T.words && !String(T.bubble._raw || "").trim()) paintBubble(T.bubble, "Done.");
+      paintBubble(T.bubble, T.bubble._raw || "", T.cost);
       logReply(T.words, T.cost);
     } catch (e) {
       C.messages = C.messages.slice(0, start); // take the turn back, so the next one starts clean
@@ -952,11 +952,31 @@ Rules
 
   /* ---------- the tab ---------- */
   const UI = { confirm: null };
+  /* Atlas sometimes types a short list or a bold word. Show them as they're meant, never as raw asterisks:
+     everything is escaped first, so nothing in a reply can become HTML. */
+  function rich(text) {
+    const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const inline = (s) => esc(s).replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>").replace(/__([^_\n]+?)__/g, "<strong>$1</strong>");
+    const out = [];
+    let list = null;
+    const close = () => { if (list) { out.push("</" + list + ">"); list = null; } };
+    String(text || "").split("\n").forEach((line) => {
+      const t = line.trim();
+      let m;
+      if ((m = t.match(/^[-*•]\s+(.*)$/))) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push("<li>" + inline(m[1]) + "</li>"); }
+      else if ((m = t.match(/^\d{1,2}[.)]\s+(.*)$/))) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push("<li>" + inline(m[1]) + "</li>"); }
+      else if ((m = t.match(/^#{1,6}\s+(.*)$/))) { close(); out.push("<p><strong>" + inline(m[1]) + "</strong></p>"); }
+      else if (!t) close();
+      else { close(); out.push("<p>" + inline(t) + "</p>"); }
+    });
+    close();
+    return out.join("");
+  }
   function addBubble(who, text, spoken) {
     const el = document.createElement("div");
     el.className = "a-msg " + (who === "me" ? "a-me" : "a-at");
     if (who === "me") el.innerHTML = '<p class="a-who">' + (spoken ? "You said" : "You typed") + "</p><p>" + esc(text) + "</p>";
-    else el.innerHTML = '<p class="a-words">' + esc(text) + "</p>";
+    else { el.innerHTML = '<div class="a-words">' + rich(text) + "</div>"; el._raw = text; }
     $("a-log").appendChild(el);
     $("a-hello").hidden = true;
     scrollDown();
@@ -964,7 +984,8 @@ Rules
   }
   function paintBubble(el, text, c) {
     if (!el) return;
-    el.querySelector(".a-words").textContent = text;
+    el._raw = text; // what Claude wrote, before it's shown as a list or bold
+    el.querySelector(".a-words").innerHTML = rich(text);
     if (c) { let s = el.querySelector(".a-cost"); if (!s) { s = document.createElement("p"); s.className = "a-cost"; el.appendChild(s); } s.textContent = "US$" + c.toFixed(3); }
     scrollDown();
   }
