@@ -616,8 +616,10 @@ Rules
       if (!link) return fail("That card has no chat to send to. new_chat can start one.");
       const title = pick ? pick.title : ((chats.find((x) => x.link === link) || {}).title || c.title);
       const also = sharedChat(link, c.id);
-      const askAnswer = i.ask_for_answer !== false && !/loose ends card/i.test(msg);
-      const text = askAnswer ? msg + "\n\n" + ASK_ANSWER : msg;
+      // Always ask, unless Charlie said no answer is needed. Until 1.5.6 a message that only mentioned "Loose Ends cards"
+      // went without the line, so Atlas stopped waiting for the answer (10 Dec, the same on the laptop).
+      const askAnswer = i.ask_for_answer !== false;
+      const text = askAnswer && !msg.includes(ASK_ANSWER) ? msg + "\n\n" + ASK_ANSWER : msg;
       const a = await confirm(turn, { title: "Send to a chat", target: title, body: text + (also.length ? "\n\nThis chat also works on: " + also.join("; ") + "." : ""), spoken: "Send that to the " + title + " chat?", yes: "Send it" });
       if (a !== "yes") return declined(a);
       const hub = window.LEHub, ready = hub.replyReady();
